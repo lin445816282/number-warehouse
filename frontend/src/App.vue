@@ -26,12 +26,23 @@
         <div class="rec-header-actions">
           <button class="rec-btn-analysis" @click="openAnalysis()">📊 分析</button>
           <button class="rec-btn-analysis" @click="openMissingNumbers()">🔢 最长号码</button>
+          <button class="rec-btn-analysis" @click="openScheme('multi3')">🎯 3号跟踪</button>
           <button class="rec-btn-analysis" @click="openPattern()">🧩 规律</button>
           <button class="rec-btn-analysis" @click="openTracking()">🎯 最长跟踪</button>
+          <button class="rec-btn-analysis" @click="openWaveTrack()">🎨 波色</button>
           <select v-model="recYear" @change="loadRecords()" class="form-input" style="width:auto;padding:6px 10px;font-size:12px">
             <option value="">全部年份</option>
             <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
           </select>
+          <button class="rec-btn-analysis" @click="openOffsetHit()">➕ 加减命中</button>
+          <button class="rec-btn-analysis" @click="openDateHit()">📅 日期号</button>
+          <button class="rec-btn-analysis" @click="openMonthHit()">📅 月号</button>
+          <button class="rec-btn-analysis" @click="openMonthFreq()">📊 当月号数</button>
+          <button class="rec-btn-analysis" @click="openAccumulate()">📈 累积跟踪</button>
+          <button class="rec-btn-analysis" @click="openStrategyCompare()">📊 策略回测</button>
+          <button class="rec-btn-analysis" @click="openRollingWave()">🎯 滚动跟踪</button>
+          <button class="rec-btn-analysis" @click="openRollingPlan()">💰 20天单色下单</button>
+          <button class="rec-btn-analysis" @click="openYearlyFreq()">📅 全年号数</button>
           <button class="btn-add" @click="openAdd">+ 新增</button>
         </div>
       </div>
@@ -64,6 +75,7 @@
             <span class="rec-date">{{ r.date }}</span>
             <span class="rec-seq">#{{ r.day_seq }}</span>
             <span class="rec-draw">抽签 <b>{{ r.draw_number }}</b></span>
+            <span v-if="waveOf(r.draw_number)" class="rec-wave" :class="waveClass(r.draw_number)">{{ waveOf(r.draw_number) }}波</span>
           </div>
           <div class="rec-actions">
             <button class="rec-btn edit" @click="openEdit(r)">✏️</button>
@@ -89,11 +101,577 @@
             </div>
             <label style="margin-top:8px">抽签数字 (1-49)</label>
             <input v-model.number="form.draw_number" type="number" min="1" max="49" class="form-input">
-            <div class="form-hint">第 {{ computedDaySeq }} 天</div>
+            <div class="form-hint">第 {{ computedDaySeq }} 天<span v-if="waveOf(form.draw_number)" class="rec-wave" :class="waveClass(form.draw_number)" style="margin-left:6px">{{ waveOf(form.draw_number) }}波</span></div>
           </div>
           <div class="form-btns">
             <button class="btn-cancel" @click="showForm=false">取消</button>
             <button class="btn-submit" @click="doSave">保存</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 号码加减命中统计弹窗 -->
+      <div v-if="showOffsetHit" class="form-overlay" @click.self="showOffsetHit=false">
+        <div class="form-card" style="max-width:460px;max-height:88vh;overflow-y:auto">
+          <div class="form-title">➕ 号码加减命中统计</div>
+          <div v-if="offsetHitLoading" style="text-align:center;padding:20px">⏳ 统计中...</div>
+          <div v-else-if="offsetHitData.error" style="color:#dc2626;padding:16px">{{ offsetHitData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="offsetYear" @change="refreshOffsetHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全部年份</option>
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <select v-model="offsetMonth" @change="refreshOffsetHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全年</option>
+                <option v-for="m in 12" :key="m" :value="String(m)">{{ m }}月</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">共 {{ offsetHitData.total_periods }} 期检验</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:8px">每期取「上一期」开奖号 ±N，命中本期开奖号即计一次 · 超界(>49或<1)作废 · 点击行看明细</div>
+            <table class="offset-table">
+              <thead>
+                <tr><th>偏移</th><th>命中</th><th>命中率</th><th>有效(期)</th></tr>
+              </thead>
+              <tbody>
+                <template v-for="o in (offsetHitData.offsets||[])" :key="o.offset">
+                  <tr :class="{ 'offset-hot': o.offset === 5 || o.offset === 4 }" style="cursor:pointer" @click="toggleOffsetDates(o.offset)">
+                    <td>{{ o.offset > 0 ? '+' + o.offset : o.offset }}</td>
+                    <td><b>{{ o.hits }}</b></td>
+                    <td>{{ o.hit_rate }}%</td>
+                    <td style="color:#8899b0;font-size:12px">{{ o.valid_periods }}</td>
+                  </tr>
+                  <tr v-if="expandedOffset === o.offset">
+                    <td colspan="4" style="text-align:left;background:#f8fafc;padding:6px 10px">
+                      <div v-if="!o.details.length" style="color:#8899b0;font-size:12px">无命中</div>
+                      <div v-for="(d, di) in o.details.slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:3px 0;border-bottom:1px dashed #eef2f7">
+                        {{ d.prev_date }} 开{{ d.prev_number }} → {{ d.cur_date }} 开<b style="color:#16a34a">{{ d.cur_number }}</b>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showOffsetHit=false">关闭</button>
+              <button class="btn-submit" @click="refreshOffsetHit()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 日期号匹配统计弹窗 -->
+      <div v-if="showDateHit" class="form-overlay" @click.self="showDateHit=false">
+        <div class="form-card" style="max-width:460px;max-height:88vh;overflow-y:auto">
+          <div class="form-title">📅 日期号匹配统计</div>
+          <div v-if="dateHitLoading" style="text-align:center;padding:20px">⏳ 统计中...</div>
+          <div v-else-if="dateHitData.error" style="color:#dc2626;padding:16px">{{ dateHitData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="dateYear" @change="refreshDateHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全部年份</option>
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <select v-model="dateMonth" @change="refreshDateHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全年</option>
+                <option v-for="m in 12" :key="m" :value="String(m)">{{ m }}月</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">共 {{ dateHitData.total_periods }} 期</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:8px">当天日期号（如 26 号）== 开奖号即匹配</div>
+            <div style="display:flex;gap:10px;margin-bottom:12px">
+              <div class="wave-stat"><div class="wave-stat-l">匹配次数</div><div class="wave-stat-v" style="color:#16a34a">{{ dateHitData.hits }}</div></div>
+              <div class="wave-stat"><div class="wave-stat-l">匹配率</div><div class="wave-stat-v" style="color:#4da6ff">{{ dateHitData.hit_rate }}%</div></div>
+            </div>
+            <div style="border:1px solid #e5e9f0;border-radius:10px;overflow:hidden">
+              <div style="padding:10px 14px;background:#f8fafc;font-weight:600;cursor:pointer;display:flex;align-items:center" @click="toggleDateDetails()">
+                <span style="flex:1">📜 命中明细（{{ (dateHitData.details||[]).length }} 期）</span>
+                <span>{{ expandedDate ? '▲' : '▼' }}</span>
+              </div>
+              <div v-if="expandedDate" style="max-height:300px;overflow-y:auto;padding:8px 14px">
+                <div v-if="!(dateHitData.details||[]).length" style="color:#8899b0;font-size:12px">无命中</div>
+                <div v-for="(d, di) in (dateHitData.details||[]).slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:5px 0;border-bottom:1px dashed #eef2f7">
+                  {{ d.date }} 开<b style="color:#16a34a">{{ d.draw_number }}</b>（日号 {{ d.day }}）
+                </div>
+              </div>
+            </div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showDateHit=false">关闭</button>
+              <button class="btn-submit" @click="refreshDateHit()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 月号匹配统计弹窗 -->
+      <div v-if="showMonthHit" class="form-overlay" @click.self="showMonthHit=false">
+        <div class="form-card" style="max-width:460px;max-height:88vh;overflow-y:auto">
+          <div class="form-title">📅 月号匹配统计</div>
+          <div v-if="monthHitLoading" style="text-align:center;padding:20px">⏳ 统计中...</div>
+          <div v-else-if="monthHitData.error" style="color:#dc2626;padding:16px">{{ monthHitData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="monYear" @change="refreshMonthHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全部年份</option>
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <select v-model="monMonth" @change="refreshMonthHit()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option value="">全年</option>
+                <option v-for="m in 12" :key="m" :value="String(m)">{{ m }}月</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">共 {{ monthHitData.total_periods }} 期</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:8px">当月月号（如 12 月）== 开奖号即匹配</div>
+            <div style="display:flex;gap:10px;margin-bottom:12px">
+              <div class="wave-stat"><div class="wave-stat-l">匹配次数</div><div class="wave-stat-v" style="color:#16a34a">{{ monthHitData.hits }}</div></div>
+              <div class="wave-stat"><div class="wave-stat-l">匹配率</div><div class="wave-stat-v" style="color:#4da6ff">{{ monthHitData.hit_rate }}%</div></div>
+            </div>
+            <div style="border:1px solid #e5e9f0;border-radius:10px;overflow:hidden">
+              <div style="padding:10px 14px;background:#f8fafc;font-weight:600;cursor:pointer;display:flex;align-items:center" @click="toggleMonthDetails()">
+                <span style="flex:1">📜 命中明细（{{ (monthHitData.details||[]).length }} 期）</span>
+                <span>{{ expandedMonth ? '▲' : '▼' }}</span>
+              </div>
+              <div v-if="expandedMonth" style="max-height:300px;overflow-y:auto;padding:8px 14px">
+                <div v-if="!(monthHitData.details||[]).length" style="color:#8899b0;font-size:12px">无命中</div>
+                <div v-for="(d, di) in (monthHitData.details||[]).slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:5px 0;border-bottom:1px dashed #eef2f7">
+                  {{ d.date }} 开<b style="color:#16a34a">{{ d.draw_number }}</b>（月号 {{ d.month }}）
+                </div>
+              </div>
+            </div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showMonthHit=false">关闭</button>
+              <button class="btn-submit" @click="refreshMonthHit()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 当月号码频次统计弹窗 -->
+      <div v-if="showMonthFreq" class="form-overlay" @click.self="showMonthFreq=false">
+        <div class="form-card" style="max-width:460px;max-height:88vh;overflow-y:auto">
+          <div class="form-title">📊 当月号数统计</div>
+          <div v-if="monthFreqLoading" style="text-align:center;padding:20px">⏳ 统计中...</div>
+          <div v-else-if="monthFreqData.error" style="color:#dc2626;padding:16px">{{ monthFreqData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="mfYear" @change="refreshMonthFreq()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <select v-model="mfMonth" @change="refreshMonthFreq()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option v-for="m in 12" :key="m" :value="String(m)">{{ m }}月</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">{{ monthFreqData.year }}-{{ monthFreqData.month }} 共 {{ monthFreqData.total_records }} 期 · 出现 {{ monthFreqData.appeared }} 个号</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:8px">当月每个号码出现的次数，按次数降序 · 点击号码查看开出日期</div>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+              <input v-model.number="queryNum" type="number" min="1" max="49" placeholder="输入号码查当月" class="form-input" style="width:130px">
+              <span v-if="queryResult" style="font-size:12px;color:#334155">
+                <b style="color:#4da6ff;font-size:14px">{{ queryResult.number }}</b> 号
+                <template v-if="queryResult.count > 0">出现 <b style="color:#16a34a">{{ queryResult.count }}</b> 次</template>
+                <template v-else style="color:#dc2626">未出现</template>
+              </span>
+            </div>
+            <div v-if="queryResult && queryResult.count > 0" style="border:1px solid #e5e9f0;border-radius:8px;padding:8px 12px;margin-bottom:10px;background:#f8fafc">
+              <div style="font-size:12px;font-weight:600;color:#1a2a4a;margin-bottom:4px">{{ queryResult.number }} 号开出日期：</div>
+              <div v-for="(dt, di) in queryResult.dates.slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:2px 0;border-bottom:1px dashed #eef2f7">{{ dt }}</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+              <template v-for="it in (monthFreqData.items||[])" :key="it.number">
+                <div v-if="it.count > 0" style="cursor:pointer;border:1px solid #e5e9f0;border-radius:8px;padding:5px 9px;background:#fff;display:flex;align-items:center;gap:4px" :style="expandedFreqNum === it.number ? 'border-color:#4da6ff;background:#eff6ff' : ''" @click="toggleFreqNum(it.number)">
+                  <b style="font-size:14px;color:#1a2a4a">{{ it.number }}</b>
+                  <span class="rec-wave wave-blue" style="padding:1px 6px">{{ it.count }}次</span>
+                </div>
+              </template>
+            </div>
+            <div v-if="expandedFreqNum !== null" style="border:1px solid #e5e9f0;border-radius:10px;padding:10px 14px;margin-bottom:12px;background:#f8fafc">
+              <div style="font-weight:700;font-size:13px;color:#1a2a4a;margin-bottom:6px">号码 {{ expandedFreqNum }} 当月开出明细</div>
+              <div v-for="(dt, di) in (monthFreqData.items.find(i => i.number === expandedFreqNum)?.dates || []).slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:3px 0;border-bottom:1px dashed #eef2f7">{{ dt }}</div>
+            </div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showMonthFreq=false">关闭</button>
+              <button class="btn-submit" @click="refreshMonthFreq()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 全年号数统计弹窗 -->
+      <div v-if="showYearlyFreq" class="form-overlay" @click.self="showYearlyFreq=false">
+        <div class="form-card" style="max-width:760px;max-height:90vh;overflow-y:auto">
+          <div class="form-title">📅 全年号数统计</div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+            <select v-model="yfYear" @change="refreshYearlyAll()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+              <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+            </select>
+            <span style="font-size:12px;color:#64748b">{{ yfYear }} 年 · 1-49 号 × 12 月</span>
+          </div>
+
+          <!-- 1-49 全年矩阵 -->
+          <div style="font-size:12px;color:#8899b0;margin-bottom:6px">📊 1-49 号 × 12 月矩阵 · 每月前3热号<span style="color:#1d4ed8;font-weight:700">蓝色标注</span> · 横向滑动查看</div>
+          <div v-if="yearlyMatrixLoading" style="text-align:center;padding:16px">⏳ 加载矩阵...</div>
+          <div v-else-if="yearlyMatrix.error" style="color:#dc2626;padding:12px">{{ yearlyMatrix.error }}</div>
+          <div v-else style="overflow-x:auto;border:1px solid #e5e9f0;border-radius:8px;margin-bottom:14px">
+            <table class="offset-table" style="min-width:720px;margin:0">
+              <thead>
+                <tr>
+                  <th style="position:sticky;left:0;background:#f1f5f9;z-index:2;min-width:48px">号码</th>
+                  <th v-for="m in 12" :key="m" style="min-width:40px">{{ m }}月</th>
+                  <th style="min-width:44px;background:#fef3c7;color:#92400e">计数</th>
+                  <th style="min-width:44px;background:#e0f2fe;color:#075985">全年</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="n in 49" :key="n">
+                  <td style="position:sticky;left:0;background:#fff;z-index:1;min-width:48px;font-weight:600;text-align:center">{{ n }}</td>
+                  <td v-for="m in 12" :key="m" :style="matrixCellStyle(n, m)">{{ matrixVal(n, m) }}</td>
+                  <td style="text-align:center;font-weight:700;color:#92400e;background:#fef3c7">{{ yearlyMatrix.month_count ? yearlyMatrix.month_count[n-1] : '' }}</td>
+                  <td :style="totalCellStyle(n)">{{ yearlyMatrix.total_count ? yearlyMatrix.total_count[n-1] : '' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- 单号查询（原功能保留） -->
+          <div style="border-top:1px dashed #e5e9f0;padding-top:10px">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+              <input v-model.number="yfNum" type="number" min="1" max="49" placeholder="输入号码 1-49 查单号" class="form-input" style="width:150px" @keyup.enter="refreshYearlyFreq()">
+              <button class="btn-submit" @click="refreshYearlyFreq()" style="padding:6px 14px">🔍 查单号</button>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:6px">输入号码查看当年 1-12 月逐月出现情况 · 点击月份查看开出日期</div>
+            <div v-if="yearlyFreqLoading" style="text-align:center;padding:10px">⏳ 统计中...</div>
+            <template v-else-if="yearlyFreqData.num">
+              <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap">
+                <div style="flex:1;min-width:100px;background:#eff6ff;border-radius:8px;padding:8px;text-align:center">
+                  <div style="font-size:11px;color:#3b82f6">号码</div>
+                  <div style="font-size:20px;font-weight:700;color:#1e40af">{{ yearlyFreqData.num }}</div>
+                </div>
+                <div style="flex:1;min-width:100px;background:#f0fdf4;border-radius:8px;padding:8px;text-align:center">
+                  <div style="font-size:11px;color:#16a34a">全年出现</div>
+                  <div style="font-size:20px;font-weight:700;color:#16a34a">{{ yearlyFreqData.total_hits }} 次</div>
+                </div>
+                <div style="flex:1;min-width:100px;background:#fefce8;border-radius:8px;padding:8px;text-align:center">
+                  <div style="font-size:11px;color:#ca8a04">覆盖月份</div>
+                  <div style="font-size:20px;font-weight:700;color:#a16207">{{ yearlyFreqData.appeared_months }} 月</div>
+                </div>
+              </div>
+              <table class="offset-table">
+                <thead>
+                  <tr><th>月份</th><th>是否出现</th><th>出现次数</th></tr>
+                </thead>
+                <tbody>
+                  <template v-for="m in (yearlyFreqData.months||[])" :key="m.month">
+                    <tr style="cursor:pointer" @click="toggleYearlyMonth(m.month)">
+                      <td>{{ m.month }}月</td>
+                      <td>
+                        <span v-if="m.count > 0" style="color:#16a34a;font-weight:700">✅ 已出</span>
+                        <span v-else style="color:#94a3b8">❌ 未出</span>
+                      </td>
+                      <td><b :style="m.count > 0 ? 'color:#16a34a' : 'color:#94a3b8'">{{ m.count }}</b> 次</td>
+                    </tr>
+                    <tr v-if="expandedYearlyMonth === m.month && m.count > 0">
+                      <td colspan="3" style="text-align:left;background:#f8fafc;padding:6px 12px">
+                        <div style="font-weight:700;font-size:12px;color:#1a2a4a;margin-bottom:4px">{{ yearlyFreqData.num }} 号 · {{ m.month }}月开出日期：</div>
+                        <div v-for="(dt, di) in m.dates.slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:2px 0;border-bottom:1px dashed #eef2f7">{{ dt }}</div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </template>
+          </div>
+
+          <div class="form-btns">
+            <button class="btn-cancel" @click="showYearlyFreq=false">关闭</button>
+            <button class="btn-submit" @click="refreshYearlyAll()">🔄 手动更新</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 累积跟踪下单回测弹窗 -->
+      <div v-if="showAccumulate" class="form-overlay" @click.self="showAccumulate=false">
+        <div class="form-card" style="max-width:720px;max-height:90vh;overflow-y:auto">
+          <div class="form-title">📈 累积跟踪下单回测</div>
+          <div v-if="accumulateLoading" style="text-align:center;padding:20px">⏳ 回测中...</div>
+          <div v-else-if="accumulateData.error" style="color:#dc2626;padding:16px">{{ accumulateData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="accYear" @change="refreshAccumulate()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">{{ accumulateData.year }} 年</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:10px">规则：每月从月初起，每天买「当月已开出的号」（去重累加）· 单号金额 50→45→…每次减5（最低5）· 赔率47倍 · 点击月份看每日明细</div>
+            <div style="display:flex;gap:12px;margin-bottom:12px;flex-wrap:wrap">
+              <div style="flex:1;min-width:110px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center">
+                <div style="font-size:11px;color:#64748b">全年总投入</div>
+                <div style="font-size:20px;font-weight:700;color:#1a2a4a">{{ accumulateData.total_invest }}</div>
+              </div>
+              <div style="flex:1;min-width:110px;border-radius:8px;padding:10px;text-align:center" :style="accumulateData.total_pnl >= 0 ? 'background:#f0fdf4' : 'background:#fef2f2'">
+                <div style="font-size:11px;color:#64748b">全年总盈亏</div>
+                <div style="font-size:20px;font-weight:700" :style="accumulateData.total_pnl >= 0 ? 'color:#16a34a' : 'color:#dc2626'">{{ accumulateData.total_pnl > 0 ? '+' : '' }}{{ accumulateData.total_pnl }}</div>
+              </div>
+              <div style="flex:1;min-width:110px;border-radius:8px;padding:10px;text-align:center" :style="accumulateData.total_rate >= 0 ? 'background:#f0fdf4' : 'background:#fef2f2'">
+                <div style="font-size:11px;color:#64748b">全年收益率</div>
+                <div style="font-size:20px;font-weight:700" :style="accumulateData.total_rate >= 0 ? 'color:#16a34a' : 'color:#dc2626'">{{ accumulateData.total_rate }}%</div>
+              </div>
+            </div>
+            <table class="offset-table">
+              <thead>
+                <tr><th>月份</th><th>期数</th><th>投入</th><th>命中</th><th>盈亏</th><th>收益率</th></tr>
+              </thead>
+              <tbody>
+                <template v-for="mo in (accumulateData.months||[])" :key="mo.month">
+                  <tr style="cursor:pointer" @click="toggleAccMonth(mo.month)">
+                    <td>{{ mo.month }}月</td>
+                    <td>{{ mo.days }}</td>
+                    <td>{{ mo.invest }}</td>
+                    <td>{{ mo.hits }}</td>
+                    <td :style="mo.pnl >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ mo.pnl > 0 ? '+' : '' }}{{ mo.pnl }}</td>
+                    <td :style="mo.rate >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ mo.rate }}%</td>
+                  </tr>
+                  <tr v-if="expandedAccMonth === mo.month">
+                    <td colspan="6" style="text-align:left;background:#f8fafc;padding:6px 10px">
+                      <div style="font-weight:700;font-size:12px;color:#1a2a4a;margin-bottom:4px">{{ mo.month }}月每日明细（最新在上）</div>
+                      <div v-for="(dd, di) in accDetailsOf(mo.month).slice().reverse()" :key="di" style="font-size:12px;color:#334155;padding:4px 0;border-bottom:1px dashed #eef2f7">
+                        <b>{{ dd.date }}</b>
+                        <span v-if="dd.day === 1" style="color:#94a3b8"> 首日不买 · 开{{ pad2(dd.draw) }}</span>
+                        <span v-else> 买{{ dd.num_count }}号×{{ dd.amount }}元 → 开{{ pad2(dd.draw) }} <b :style="dd.hit ? 'color:#16a34a' : 'color:#dc2626'">{{ dd.hit ? '✅命中' : '❌未中' }}</b> {{ dd.pnl > 0 ? '+' : '' }}{{ dd.pnl }}元
+                          <div style="color:#64748b;font-size:11px;margin-top:2px;word-break:break-all">[{{ (dd.bought||[]).map(pad2).join('.') }}]</div>
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showAccumulate=false">关闭</button>
+              <button class="btn-submit" @click="refreshAccumulate()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 策略回测对比弹窗 -->
+      <div v-if="showStrategyCompare" class="form-overlay" @click.self="showStrategyCompare=false">
+        <div class="form-card" style="max-width:760px;max-height:90vh;overflow-y:auto">
+          <div class="form-title">📊 策略回测对比</div>
+          <div v-if="strategyCompareLoading" style="text-align:center;padding:20px">⏳ 回测中...</div>
+          <div v-else-if="strategyCompareData.error" style="color:#dc2626;padding:16px">{{ strategyCompareData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="scYear" @change="refreshStrategyCompare()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">全历史 {{ strategyCompareData.total_periods }} 期 · 对比年份 {{ strategyCompareData.year }}</span>
+            </div>
+            <div style="font-size:12px;color:#b45309;background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:8px 12px;margin-bottom:10px">
+              ⚠️ 47倍赔率 &lt; 49号 = 结构负期望（−4.08%）。下表「正ROI」经 z 检验 + 样本外切分多为运气或信号衰减（「上月冷号」前段显著、后段不显著；「固定1号」靠 1号某年恰好旺）。仅作数据参考，勿当真下单依据。
+            </div>
+            <table class="offset-table">
+              <thead>
+                <tr><th>策略</th><th>全历史ROI</th><th>命中率(随机)</th><th>z</th><th>{{ strategyCompareData.year }}ROI</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(s, si) in (strategyCompareData.strategies||[])" :key="s.name" :style="si < 2 ? 'background:#eff6ff' : ''">
+                  <td><b :style="si < 2 ? 'color:#1d4ed8' : ''">{{ si < 2 ? '🏆 ' : '' }}{{ s.name }}</b></td>
+                  <td :style="s.full.roi >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ s.full.roi }}%</td>
+                  <td style="font-size:12px">{{ s.full.hit_rate }}% <span style="color:#94a3b8">({{ s.full.random_rate }}%)</span></td>
+                  <td :style="Math.abs(s.full.z) >= 1.96 ? 'color:#1d4ed8;font-weight:700' : 'color:#64748b'">{{ s.full.z }}</td>
+                  <td :style="s.y2026.roi >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ s.y2026.roi }}%</td>
+                </tr>
+              </tbody>
+            </table>
+            <div style="font-size:11px;color:#94a3b8;margin-top:6px">🏆 = 全历史ROI前2名 · z≥1.96 标蓝（显著） · 随机基线 = 买N号的期望命中率 N/49</div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showStrategyCompare=false">关闭</button>
+              <button class="btn-submit" @click="refreshStrategyCompare()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 滚动跟踪策略弹窗 -->
+      <div v-if="showRollingWave" class="form-overlay" @click.self="showRollingWave=false">
+        <div class="form-card" style="max-width:760px;max-height:90vh;overflow-y:auto">
+          <div class="form-title">🎯 滚动跟踪策略</div>
+          <div v-if="rollingWaveLoading" style="text-align:center;padding:20px">⏳ 回测中...</div>
+          <div v-else-if="rollingWaveData.error" style="color:#dc2626;padding:16px">{{ rollingWaveData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <select v-model="rwYear" @change="refreshRollingWave()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px">
+                <option v-for="y in recYears" :key="y" :value="y">{{ y }}</option>
+              </select>
+              <span style="font-size:12px;color:#64748b">全历史 {{ rollingWaveData.total_periods }} 期 · 对比年份 {{ rollingWaveData.year }}</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:10px">规则：固定窗口（每 roll 天滚动一次）买「窗口内未出现的号」∩「当天波色」· 等额每号1元 · 47倍赔率 · 前3名 = 全历史ROI最高</div>
+            <table class="offset-table">
+              <thead>
+                <tr><th>配置</th><th>全历史ROI</th><th>{{ rollingWaveData.year }}ROI</th><th>命中率(随机)</th><th>z</th><th>均买号</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(s, si) in (rollingWaveData.strategies||[])" :key="s.name" :style="si < 3 ? 'background:#eff6ff' : ''">
+                  <td><b :style="si < 3 ? 'color:#1d4ed8' : ''">{{ si < 3 ? '🏆 ' : '' }}{{ s.name }}</b></td>
+                  <td :style="s.full.roi >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ s.full.roi }}%</td>
+                  <td :style="s.y2026.roi >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ s.y2026.roi }}%</td>
+                  <td style="font-size:12px">{{ s.full.hit_rate }}% <span style="color:#94a3b8">({{ s.full.random_rate }}%)</span></td>
+                  <td :style="Math.abs(s.full.z) >= 1.96 ? 'color:#1d4ed8;font-weight:700' : 'color:#64748b'">{{ s.full.z }}</td>
+                  <td style="font-size:12px">{{ s.full.avg_buy }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div style="font-size:11px;color:#94a3b8;margin-top:6px">🏆 = 全历史ROI前3名 · z≥1.96 标蓝（显著） · 随机基线 = 买N号的期望命中率 N/49</div>
+            <div style="font-size:12px;color:#b45309;background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:8px 12px;margin-top:8px">⚠️ 47倍赔率 &lt; 49号 = 结构负期望。正ROI（如「单色波」）需过 z 检验 + 样本外验证，多为窗口运气，仅作数据参考。</div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showRollingWave=false">关闭</button>
+              <button class="btn-submit" @click="refreshRollingWave()">🔄 手动更新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 20天单色波每日下单方案弹窗 -->
+      <div v-if="showRollingPlan" class="form-overlay" @click.self="showRollingPlan=false">
+        <div class="form-card" style="max-width:780px;max-height:92vh;overflow-y:auto">
+          <div class="form-title">💰 20天单色波 · 每日下单方案</div>
+          <div v-if="rollingPlanLoading" style="text-align:center;padding:20px">⏳ 加载中...</div>
+          <div v-else-if="rollingPlanData.error" style="color:#dc2626;padding:16px">{{ rollingPlanData.error }}</div>
+          <div v-else>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+              <input type="month" v-model="rpMonth" @change="refreshRollingPlan()" class="form-input" style="width:auto;padding:6px 8px;font-size:12px" title="按年月筛选（空=全部）">
+              <label style="font-size:12px;color:#64748b">每号金额</label>
+              <input type="number" v-model.number="rpBet" @change="refreshRollingPlan()" class="form-input" style="width:70px;padding:6px 8px;font-size:12px" min="1">
+              <span style="font-size:12px;color:#64748b">元</span>
+            </div>
+            <div style="font-size:12px;color:#8899b0;margin-bottom:10px">规则：固定20天窗口、每10天滚动，买「窗口内未出现的号」∩「单色波(最近1期波色)」· 等额每号 {{ rollingPlanData.bet_per_num }} 元 · 47倍赔率{{ rollingPlanData.year_month ? ' · 筛选 ' + rollingPlanData.year_month : ' · 全量 ' + rollingPlanData.total_days_all + ' 天' }}</div>
+
+            <div v-if="rollingPlanData.next_plan" style="background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:12px;margin-bottom:12px">
+              <div style="font-weight:700;color:#92400e;font-size:13px;margin-bottom:6px">🎯 下一期下单方案 · {{ rollingPlanData.next_plan.wave }}波 · 窗口 {{ rollingPlanData.next_plan.win_start }} ~ {{ rollingPlanData.next_plan.win_end }}</div>
+              <div style="font-size:12px;color:#78350f;margin-bottom:4px">买 <b>{{ rollingPlanData.next_plan.num_count }}</b> 号 × {{ rollingPlanData.next_plan.bet_per_num }} 元 = 总投入 <b>{{ rollingPlanData.next_plan.invest }}</b> 元</div>
+              <div style="font-size:12px;color:#78350f;word-break:break-all">[{{ (rollingPlanData.next_plan.bought||[]).map(pad2).join('.') }}]</div>
+            </div>
+
+            <div style="display:flex;gap:12px;margin-bottom:12px;flex-wrap:wrap">
+              <div style="flex:1;min-width:100px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center">
+                <div style="font-size:11px;color:#64748b">天数</div>
+                <div style="font-size:20px;font-weight:700;color:#1a2a4a">{{ rollingPlanData.summary.days }}</div>
+              </div>
+              <div style="flex:1;min-width:100px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center">
+                <div style="font-size:11px;color:#64748b">总投入</div>
+                <div style="font-size:20px;font-weight:700;color:#1a2a4a">{{ rollingPlanData.summary.total_invest }}</div>
+              </div>
+              <div style="flex:1;min-width:100px;border-radius:8px;padding:10px;text-align:center" :style="rollingPlanData.summary.total_pnl >= 0 ? 'background:#f0fdf4' : 'background:#fef2f2'">
+                <div style="font-size:11px;color:#64748b">总盈亏</div>
+                <div style="font-size:20px;font-weight:700" :style="rollingPlanData.summary.total_pnl >= 0 ? 'color:#16a34a' : 'color:#dc2626'">{{ rollingPlanData.summary.total_pnl > 0 ? '+' : '' }}{{ rollingPlanData.summary.total_pnl }}</div>
+              </div>
+              <div style="flex:1;min-width:100px;border-radius:8px;padding:10px;text-align:center" :style="rollingPlanData.summary.roi >= 0 ? 'background:#f0fdf4' : 'background:#fef2f2'">
+                <div style="font-size:11px;color:#64748b">收益率</div>
+                <div style="font-size:20px;font-weight:700" :style="rollingPlanData.summary.roi >= 0 ? 'color:#16a34a' : 'color:#dc2626'">{{ rollingPlanData.summary.roi }}%</div>
+              </div>
+              <div style="flex:1;min-width:100px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center">
+                <div style="font-size:11px;color:#64748b">命中率</div>
+                <div style="font-size:20px;font-weight:700;color:#1a2a4a">{{ rollingPlanData.summary.hit_rate }}%</div>
+              </div>
+            </div>
+
+            <table class="offset-table">
+              <thead>
+                <tr><th>日期</th><th>波</th><th>号数</th><th>投入</th><th>开奖</th><th>结果</th><th>盈亏</th><th>累计</th></tr>
+              </thead>
+              <tbody>
+                <template v-for="dd in rpDetails()" :key="dd.date">
+                  <tr style="cursor:pointer" @click="toggleRpDetail(dd.date)">
+                    <td>{{ dd.date.slice(5) }}</td>
+                    <td><b :style="'color:' + waveColorOfName(dd.wave)">{{ dd.wave }}</b></td>
+                    <td>{{ dd.num_count }}</td>
+                    <td>{{ dd.invest }}</td>
+                    <td>{{ pad2(dd.draw) }}</td>
+                    <td :style="dd.hit ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ dd.hit ? '✅中' : '❌未中' }}</td>
+                    <td :style="dd.pnl >= 0 ? 'color:#16a34a;font-weight:700' : 'color:#dc2626;font-weight:700'">{{ dd.pnl > 0 ? '+' : '' }}{{ dd.pnl }}</td>
+                    <td :style="dd.cum_pnl >= 0 ? 'color:#16a34a' : 'color:#dc2626'">{{ dd.cum_pnl }}</td>
+                  </tr>
+                  <tr v-if="expandedRpDate === dd.date">
+                    <td colspan="8" style="text-align:left;background:#f8fafc;padding:6px 10px">
+                      <div style="font-size:11px;color:#64748b;margin-bottom:4px">窗口 {{ dd.win_start }} ~ {{ dd.win_end }} · 买 {{ dd.num_count }} 号：</div>
+                      <div style="font-size:12px;color:#1a2a4a;word-break:break-all">[{{ (dd.bought||[]).map(pad2).join('.') }}]</div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div style="font-size:11px;color:#94a3b8;margin-top:6px">点击行展开买号明细 · 盈亏=命中 47×每号金额−投入 / 未中 −投入</div>
+            <div class="form-btns">
+              <button class="btn-cancel" @click="showRollingPlan=false">关闭</button>
+              <button class="btn-submit" @click="refreshRollingPlan()">🔄 手动刷新</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 波色跟踪弹窗 -->
+      <div v-if="showWaveTrack" class="form-overlay" @click.self="showWaveTrack=false">
+        <div class="form-card" style="max-width:760px;max-height:90vh;overflow-y:auto">
+          <div class="form-title">🎨 波色跟踪（最近2个不同色）</div>
+          <div v-if="waveLoading" style="text-align:center;padding:20px">⏳ 加载中...</div>
+          <div v-else-if="waveTrack">
+            <div class="wave-rule">规则：每天开奖前取最近颜色，往前找到第一个不同色组成「2色组合」跟踪（如最近红、往前蓝 → 红蓝），当天波色在组合内＝命中。始终买2色：付34中13。</div>
+
+            <div class="wave-stats">
+              <div class="wave-stat"><div class="wave-stat-l">跟踪期数</div><div class="wave-stat-v">{{ waveTrack.summary.total }}</div></div>
+              <div class="wave-stat"><div class="wave-stat-l">命中率</div><div class="wave-stat-v">{{ waveTrack.summary.hit_rate }}%</div></div>
+              <div class="wave-stat"><div class="wave-stat-l">最长连对</div><div class="wave-stat-v">{{ waveTrack.summary.max_win }}期</div></div>
+              <div class="wave-stat"><div class="wave-stat-l">最长连错</div><div class="wave-stat-v">{{ waveTrack.summary.max_loss }}期</div></div>
+            </div>
+
+            <div class="wave-freq">
+              <span v-for="(c, k) in waveTrack.freq" :key="k" class="wave-chip" :class="'wave-'+k">{{ k }} {{ c }}期</span>
+            </div>
+
+            <div class="wave-sec-tl">📊 各「前2波色」组合命中率</div>
+            <div class="wave-combo-grid">
+              <div v-for="c in waveTrack.combos" :key="c.prev" class="wave-combo">
+                <span class="wave-combo-colors">
+                  <span class="wave-dot" :class="'dot-'+c.colors[0]"></span>
+                  <span class="wave-dot" :class="'dot-'+c.colors[1]"></span>
+                  {{ c.prev }}
+                </span>
+                <span class="wave-combo-meta">{{ c.hits }}/{{ c.total }}</span>
+                <span class="wave-combo-rate" :class="c.hit_rate >= 65 ? 'good' : (c.hit_rate <= 40 ? 'bad' : '')">{{ c.hit_rate }}%</span>
+              </div>
+            </div>
+
+            <div class="wave-sec-tl">💰 怎么买最划算（买2色 · 付{{ waveTrack.profit.stake }}中{{ waveTrack.profit.win }}）</div>
+            <div class="wave-buy">
+              <div class="wave-buy-card">
+                <div class="wave-buy-tl">始终买2色</div>
+                <div class="wave-buy-row">命中率 <b>{{ waveTrack.profit.hit_rate }}%</b> · 平衡点 {{ waveTrack.profit.breakeven }}%</div>
+                <div class="wave-buy-row">期数 {{ waveTrack.summary.total }} · 最长连对 {{ waveTrack.profit.max_win }}期 / 连错 {{ waveTrack.profit.max_loss }}期</div>
+                <div class="wave-buy-row" :class="waveTrack.profit.ev_per_period >= 0 ? 'pos' : 'neg'">单期期望 {{ waveTrack.profit.ev_per_period > 0 ? '+' : '' }}{{ waveTrack.profit.ev_per_period }}元 · 总 {{ waveTrack.profit.total_pnl }}元</div>
+              </div>
+            </div>
+            <div class="wave-sec-tl">🛑 停手信号（近{{ waveTrack.constraint.window }}期未命中≥7天 或 连续未命中>4天 → 停手）</div>
+            <div class="wave-stop" :class="waveTrack.constraint.stopped ? 'wave-stop-red' : 'wave-stop-green'">
+              <div class="wave-stop-status">{{ waveTrack.constraint.stopped ? '🔴 停手' : '🟢 可继续' }}</div>
+              <div class="wave-stop-row">近{{ waveTrack.constraint.window }}期未命中 {{ waveTrack.constraint.last10_loss_days }} 天 · 连续未命中 {{ waveTrack.constraint.consecutive_loss }} 天</div>
+              <div v-if="waveTrack.constraint.stop_reasons.length">
+                <div v-for="(s, i) in waveTrack.constraint.stop_reasons" :key="i" class="wave-stop-reasons">⚠️ {{ s }}</div>
+              </div>
+              <div v-else class="wave-stop-ok">✓ 未触发停手线</div>
+              <div class="wave-stop-last10">
+                <span v-for="(r, i) in waveTrack.constraint.last10" :key="i" class="wave-stop-dot" :class="r.hit ? 'dot-hit' : 'dot-miss'" :title="r.date + ' · ' + r.today + (r.hit ? ' 命中' : ' 未中')">{{ r.hit ? '✓' : '✗' }}</span>
+              </div>
+            </div>
+            <div class="wave-honest">⚠️ 命中率 {{ waveTrack.profit.hit_rate }}% 低于平衡点 {{ waveTrack.profit.breakeven }}%（付34中13）→ 结构负期望，长期最优＝不下注。6种组合命中率都卡在 64~70%，无一过平衡点。</div>
+
+            <div class="wave-sec-tl">📜 全部记录（最新在上 · 共 {{ waveTrack.summary.total }} 期）</div>
+            <div class="wave-rec-list">
+              <div v-for="(r, i) in waveRecordsReversed" :key="i" class="wave-rec" :class="r.hit ? 'wave-rec-hit' : 'wave-rec-miss'">
+                <span class="wave-rec-date">{{ r.date }}</span>
+                <span class="wave-rec-prev">{{ r.prev2[0] }}{{ r.prev2[1] }}</span>
+                <span class="wave-rec-today" :class="'wave-'+r.today">{{ r.today }}</span>
+                <span class="wave-rec-mark">{{ r.hit ? '✅' : '❌' }}</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2543,7 +3121,7 @@
       <div class="form-card" style="max-width:760px;max-height:90vh;overflow-y:auto;text-align:left">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;position:sticky;top:0;background:#fff;padding:4px 0;z-index:1">
           <span style="font-weight:700;color:#1a2a4a;font-size:15px">
-            {{ schemeDialog.type === 'cold1' ? '📋 最冷1号 · 跟踪持有明细' : '📋 前8最冷号 · 6期周期明细' }}
+            {{ schemeDialog.type === 'cold1' ? '📋 最冷1号 · 跟踪持有明细' : (schemeDialog.type === 'multi3' ? '📋 3号跟踪 · 10期止损明细' : '📋 前8最冷号 · 6期周期明细') }}
           </span>
           <button class="btn-cancel" style="font-size:13px;padding:2px 8px" @click="schemeDialog.visible=false">✕</button>
         </div>
@@ -2559,12 +3137,12 @@
           <div style="color:#b45309;font-weight:700">📅 已跟 {{ schemeData.in_progress.held }} 期<span v-if="schemeData.in_progress.enter_date">（{{ schemeData.in_progress.enter_date }} 进场）</span></div>
           <div style="color:#92400e">距止损还剩 {{ schemeData.in_progress.remaining }} 期（跟踪 {{ schemeData.in_progress.held }}/12 期）</div>
         </div>
-        <div v-else-if="schemeDialog.type === 'multi8' && schemeData && schemeData.current" style="padding:10px 12px;background:linear-gradient(135deg,#eff6ff,#dbeafe);border:1px solid #bfdbfe;border-radius:8px;margin-bottom:10px;font-size:12px;color:#1e40af">
+        <div v-else-if="(schemeDialog.type === 'multi8' || schemeDialog.type === 'multi3') && schemeData && schemeData.current" style="padding:10px 12px;background:linear-gradient(135deg,#eff6ff,#dbeafe);border:1px solid #bfdbfe;border-radius:8px;margin-bottom:10px;font-size:12px;color:#1e40af">
           <b>🎯 当天号码：</b><span style="font-weight:800;font-size:14px">{{ schemeData.current.nums.map(n => pad2(n)).join('.') }}</span>
           <span style="color:#64748b;margin-left:6px">（遗漏 {{ schemeData.current.gaps.join('/') }} 期）</span>
         </div>
         <!-- 进行中跟踪（multi8） -->
-        <div v-if="schemeDialog.type === 'multi8' && schemeData && schemeData.in_progress" style="padding:10px 12px;background:#fefce8;border:1px solid #fde68a;border-radius:8px;margin-bottom:10px;font-size:12px;color:#713f12">
+        <div v-if="(schemeDialog.type === 'multi8' || schemeDialog.type === 'multi3') && schemeData && schemeData.in_progress" style="padding:10px 12px;background:#fefce8;border:1px solid #fde68a;border-radius:8px;margin-bottom:10px;font-size:12px;color:#713f12">
           <template v-if="schemeData.in_progress.state === 'waiting'">
             <div style="font-weight:700;margin-bottom:2px">🟡 止损后等待开号：{{ schemeData.in_progress.nums.map(n => pad2(n)).join('.') }}</div>
             <div style="color:#b45309;font-weight:700">📅 已等待 {{ schemeData.in_progress.held }} 期<span v-if="schemeData.in_progress.enter_date">（{{ schemeData.in_progress.enter_date }} 止损进场等待）</span></div>
@@ -2572,7 +3150,7 @@
           <template v-else>
             <div style="font-weight:700;margin-bottom:2px">🔴 正在跟踪 {{ schemeData.in_progress.nums.map(n => pad2(n)).join('.') }}</div>
             <div style="color:#b45309;font-weight:700">📅 已跟 {{ schemeData.in_progress.held }} 期<span v-if="schemeData.in_progress.enter_date">（{{ schemeData.in_progress.enter_date }} 进场）</span></div>
-            <div style="color:#92400e">距止损还剩 {{ schemeData.in_progress.remaining }} 期（跟踪 {{ schemeData.in_progress.held }}/6 期）</div>
+            <div style="color:#92400e">距止损还剩 {{ schemeData.in_progress.remaining }} 期（跟踪 {{ schemeData.in_progress.held }}/{{ schemeDialog.type === 'multi3' ? 10 : 6 }} 期）</div>
           </template>
         </div>
 
@@ -2633,7 +3211,7 @@
               <thead>
                 <tr style="background:#f8fafc;color:#64748b;position:sticky;top:0">
                   <th style="padding:5px 4px;text-align:left">进场日期</th>
-                  <th style="padding:5px 4px;text-align:left">{{ schemeDialog.type === 'cold1' ? '号码' : '8个号' }}</th>
+                  <th style="padding:5px 4px;text-align:left">{{ schemeDialog.type === 'cold1' ? '号码' : (schemeDialog.type === 'multi3' ? '3个号' : '8个号') }}</th>
                   <th style="padding:5px 4px;text-align:left">结果</th>
                   <th style="padding:5px 4px;text-align:right">最长期数</th>
                   <th style="padding:5px 4px;text-align:right">盈亏</th>
@@ -3481,6 +4059,37 @@ function copyBetAmounts() {
 
 loadBetGroups()
 
+// ===== 波色（红蓝绿波）=====
+const WAVE_OF = {
+  1:'红',2:'红',7:'红',8:'红',12:'红',13:'红',18:'红',19:'红',23:'红',24:'红',29:'红',30:'红',34:'红',35:'红',40:'红',45:'红',46:'红',
+  3:'蓝',4:'蓝',9:'蓝',10:'蓝',14:'蓝',15:'蓝',20:'蓝',25:'蓝',26:'蓝',31:'蓝',36:'蓝',37:'蓝',41:'蓝',42:'蓝',47:'蓝',48:'蓝',
+  5:'绿',6:'绿',11:'绿',16:'绿',17:'绿',21:'绿',22:'绿',27:'绿',28:'绿',32:'绿',33:'绿',38:'绿',39:'绿',43:'绿',44:'绿',49:'绿'
+}
+function waveOf(n) {
+  return n ? (WAVE_OF[n] || '') : ''
+}
+function waveClass(n) {
+  const w = waveOf(n)
+  return w === '红' ? 'wave-red' : w === '蓝' ? 'wave-blue' : w === '绿' ? 'wave-green' : ''
+}
+
+// ===== 波色跟踪（最近2波色）=====
+const showWaveTrack = ref(false)
+const waveTrack = ref(null)
+const waveLoading = ref(false)
+const waveRecordsReversed = computed(() => waveTrack.value ? [...waveTrack.value.records].reverse() : [])
+
+async function openWaveTrack() {
+  showWaveTrack.value = true
+  if (waveTrack.value) return
+  waveLoading.value = true
+  try {
+    const res = await fetch(`${API}/wave-track`)
+    waveTrack.value = await res.json()
+  } catch (e) { console.error(e) }
+  finally { waveLoading.value = false }
+}
+
 // ===== 数据记录 =====
 const records = ref([])
 const recPage = ref(1)
@@ -3640,6 +4249,392 @@ const missingDate = ref('')
 const showPattern = ref(false)
 const patternLoading = ref(false)
 const patternData = ref({})
+
+// ===== 号码加减命中统计 =====
+const showOffsetHit = ref(false)
+const offsetHitLoading = ref(false)
+const offsetHitData = ref({})
+const offsetYear = ref('')
+const offsetMonth = ref('')
+const expandedOffset = ref(null)
+
+async function openOffsetHit() {
+  showOffsetHit.value = true
+  await refreshOffsetHit()
+}
+
+async function refreshOffsetHit() {
+  offsetHitLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (offsetYear.value) qs.set('year', offsetYear.value)
+    if (offsetMonth.value) qs.set('month', offsetMonth.value)
+    const q = qs.toString()
+    const res = await fetch(`${API}/offset-hit-stats${q ? '?' + q : ''}`)
+    const data = await res.json()
+    offsetHitData.value = data
+  } catch (e) {
+    offsetHitData.value = { error: e.message }
+  } finally {
+    offsetHitLoading.value = false
+  }
+}
+
+function toggleOffsetDates(off) {
+  expandedOffset.value = expandedOffset.value === off ? null : off
+}
+
+// ===== 日期号匹配统计 =====
+const showDateHit = ref(false)
+const dateHitLoading = ref(false)
+const dateHitData = ref({})
+const dateYear = ref('')
+const dateMonth = ref('')
+const expandedDate = ref(false)
+
+async function openDateHit() {
+  showDateHit.value = true
+  await refreshDateHit()
+}
+
+async function refreshDateHit() {
+  dateHitLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (dateYear.value) qs.set('year', dateYear.value)
+    if (dateMonth.value) qs.set('month', dateMonth.value)
+    const q = qs.toString()
+    const res = await fetch(`${API}/date-hit-stats${q ? '?' + q : ''}`)
+    const data = await res.json()
+    dateHitData.value = data
+  } catch (e) {
+    dateHitData.value = { error: e.message }
+  } finally {
+    dateHitLoading.value = false
+  }
+}
+
+function toggleDateDetails() {
+  expandedDate.value = !expandedDate.value
+}
+
+// ===== 月号匹配统计 =====
+const showMonthHit = ref(false)
+const monthHitLoading = ref(false)
+const monthHitData = ref({})
+const monYear = ref('')
+const monMonth = ref('')
+const expandedMonth = ref(false)
+
+async function openMonthHit() {
+  showMonthHit.value = true
+  await refreshMonthHit()
+}
+
+async function refreshMonthHit() {
+  monthHitLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (monYear.value) qs.set('year', monYear.value)
+    if (monMonth.value) qs.set('month', monMonth.value)
+    const q = qs.toString()
+    const res = await fetch(`${API}/month-hit-stats${q ? '?' + q : ''}`)
+    const data = await res.json()
+    monthHitData.value = data
+  } catch (e) {
+    monthHitData.value = { error: e.message }
+  } finally {
+    monthHitLoading.value = false
+  }
+}
+
+function toggleMonthDetails() {
+  expandedMonth.value = !expandedMonth.value
+}
+
+// ===== 当月号码频次统计 =====
+const showMonthFreq = ref(false)
+const monthFreqLoading = ref(false)
+const monthFreqData = ref({})
+const mfYear = ref('')
+const mfMonth = ref('')
+const expandedFreqNum = ref(null)
+
+async function openMonthFreq() {
+  // 默认当月 = 最新记录所在月
+  const latest = records.value[0]
+  if (latest && !mfYear.value && !mfMonth.value) {
+    const parts = (latest.date || '').split('-')
+    if (parts.length >= 2) {
+      mfYear.value = parts[0]
+      mfMonth.value = String(parseInt(parts[1]))
+    }
+  }
+  showMonthFreq.value = true
+  await refreshMonthFreq()
+}
+
+async function refreshMonthFreq() {
+  monthFreqLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (mfYear.value) qs.set('year', mfYear.value)
+    if (mfMonth.value) qs.set('month', mfMonth.value)
+    const q = qs.toString()
+    const res = await fetch(`${API}/month-num-freq${q ? '?' + q : ''}`)
+    const data = await res.json()
+    monthFreqData.value = data
+  } catch (e) {
+    monthFreqData.value = { error: e.message }
+  } finally {
+    monthFreqLoading.value = false
+  }
+}
+
+function toggleFreqNum(n) {
+  expandedFreqNum.value = expandedFreqNum.value === n ? null : n
+}
+
+const queryNum = ref('')
+const queryResult = computed(() => {
+  const n = queryNum.value
+  if (!n || n < 1 || n > 49) return null
+  const item = (monthFreqData.value.items || []).find(i => i.number === n)
+  return item || { number: n, count: 0, dates: [] }
+})
+
+// 全年号数统计
+const showYearlyFreq = ref(false)
+const yearlyFreqLoading = ref(false)
+const yearlyFreqData = ref({})
+const yfNum = ref('')
+const yfYear = ref('')
+const expandedYearlyMonth = ref(null)
+const yearlyMatrix = ref({})
+const yearlyMatrixLoading = ref(false)
+
+async function openYearlyFreq() {
+  const latest = records.value[0]
+  if (latest && !yfYear.value) {
+    const parts = (latest.date || '').split('-')
+    if (parts.length >= 1) yfYear.value = parts[0]
+  }
+  showYearlyFreq.value = true
+  await refreshYearlyAll()
+}
+
+async function refreshYearlyFreq() {
+  const n = yfNum.value
+  if (!n || n < 1 || n > 49) {
+    yearlyFreqData.value = {}
+    return
+  }
+  yearlyFreqLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    qs.set('num', String(n))
+    if (yfYear.value) qs.set('year', yfYear.value)
+    const res = await fetch(`${API}/num-yearly-freq?${qs.toString()}`)
+    const data = await res.json()
+    yearlyFreqData.value = data
+    expandedYearlyMonth.value = null
+  } catch (e) {
+    yearlyFreqData.value = { error: e.message }
+  } finally {
+    yearlyFreqLoading.value = false
+  }
+}
+
+function toggleYearlyMonth(m) {
+  expandedYearlyMonth.value = expandedYearlyMonth.value === m ? null : m
+}
+
+async function refreshYearlyMatrix() {
+  yearlyMatrixLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (yfYear.value) qs.set('year', yfYear.value)
+    const res = await fetch(`${API}/yearly-matrix?${qs.toString()}`)
+    const data = await res.json()
+    yearlyMatrix.value = data
+  } catch (e) {
+    yearlyMatrix.value = { error: e.message }
+  } finally {
+    yearlyMatrixLoading.value = false
+  }
+}
+
+async function refreshYearlyAll() {
+  await refreshYearlyMatrix()
+  if (yfNum.value) await refreshYearlyFreq()
+}
+
+function matrixVal(n, m) {
+  const mat = yearlyMatrix.value.matrix
+  if (!mat || !mat[n - 1]) return ''
+  const v = mat[n - 1][m - 1]
+  return v > 0 ? v : ''
+}
+
+function matrixCellStyle(n, m) {
+  const top3 = yearlyMatrix.value.top3
+  const isHot = top3 && top3[m - 1] && top3[m - 1].includes(n)
+  if (isHot) return 'background:#dbeafe;color:#1d4ed8;font-weight:700;text-align:center;padding:3px 4px;font-size:13px'
+  return 'text-align:center;padding:3px 4px;color:#64748b'
+}
+
+function totalCellStyle(n) {
+  const tc = yearlyMatrix.value.total_count
+  if (!tc || !tc.length) return 'text-align:center;font-weight:600;color:#1a2a4a'
+  const max = Math.max.apply(null, tc)
+  if (tc[n - 1] === max && max > 0) return 'background:#dbeafe;color:#1d4ed8;font-weight:700;text-align:center;padding:3px 4px;font-size:14px'
+  return 'text-align:center;font-weight:600;color:#1a2a4a'
+}
+
+// 累积跟踪下单回测
+const showAccumulate = ref(false)
+const accumulateLoading = ref(false)
+const accumulateData = ref({})
+const accYear = ref('')
+const expandedAccMonth = ref(null)
+
+async function openAccumulate() {
+  const latest = records.value[0]
+  if (latest && !accYear.value) {
+    const parts = (latest.date || '').split('-')
+    if (parts.length >= 1) accYear.value = parts[0]
+  }
+  showAccumulate.value = true
+  await refreshAccumulate()
+}
+
+async function refreshAccumulate() {
+  accumulateLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (accYear.value) qs.set('year', accYear.value)
+    const res = await fetch(`${API}/accumulate-backtest?${qs.toString()}`)
+    const data = await res.json()
+    accumulateData.value = data
+    expandedAccMonth.value = null
+  } catch (e) {
+    accumulateData.value = { error: e.message }
+  } finally {
+    accumulateLoading.value = false
+  }
+}
+
+function toggleAccMonth(m) {
+  expandedAccMonth.value = expandedAccMonth.value === m ? null : m
+}
+
+function accDetailsOf(m) {
+  return (accumulateData.value.daily_details || []).filter(d => d.month === m)
+}
+
+// 策略回测对比
+const showStrategyCompare = ref(false)
+const strategyCompareLoading = ref(false)
+const strategyCompareData = ref({})
+const scYear = ref('')
+
+async function openStrategyCompare() {
+  const latest = records.value[0]
+  if (latest && !scYear.value) {
+    const parts = (latest.date || '').split('-')
+    if (parts.length >= 1) scYear.value = parts[0]
+  }
+  showStrategyCompare.value = true
+  await refreshStrategyCompare()
+}
+
+async function refreshStrategyCompare() {
+  strategyCompareLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (scYear.value) qs.set('year', scYear.value)
+    const res = await fetch(`${API}/strategy-compare?${qs.toString()}`)
+    const data = await res.json()
+    strategyCompareData.value = data
+  } catch (e) {
+    strategyCompareData.value = { error: e.message }
+  } finally {
+    strategyCompareLoading.value = false
+  }
+}
+
+// 滚动跟踪策略
+const showRollingWave = ref(false)
+const rollingWaveLoading = ref(false)
+const rollingWaveData = ref({})
+const rwYear = ref('')
+
+async function openRollingWave() {
+  const latest = records.value[0]
+  if (latest && !rwYear.value) {
+    const parts = (latest.date || '').split('-')
+    if (parts.length >= 1) rwYear.value = parts[0]
+  }
+  showRollingWave.value = true
+  await refreshRollingWave()
+}
+
+async function refreshRollingWave() {
+  rollingWaveLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (rwYear.value) qs.set('year', rwYear.value)
+    const res = await fetch(`${API}/rolling-wave-strategy?${qs.toString()}`)
+    const data = await res.json()
+    rollingWaveData.value = data
+  } catch (e) {
+    rollingWaveData.value = { error: e.message }
+  } finally {
+    rollingWaveLoading.value = false
+  }
+}
+
+// 20天单色波每日下单方案
+const showRollingPlan = ref(false)
+const rollingPlanLoading = ref(false)
+const rollingPlanData = ref({})
+const rpMonth = ref('')
+const rpBet = ref(1)
+const expandedRpDate = ref(null)
+
+function waveColorOfName(name) {
+  return name === '红' ? '#dc2626' : name === '蓝' ? '#2563eb' : '#16a34a'
+}
+
+async function openRollingPlan() {
+  showRollingPlan.value = true
+  await refreshRollingPlan()
+}
+
+async function refreshRollingPlan() {
+  rollingPlanLoading.value = true
+  try {
+    const qs = new URLSearchParams()
+    if (rpMonth.value) qs.set('year_month', rpMonth.value)
+    if (rpBet.value) qs.set('bet_per_num', rpBet.value)
+    const res = await fetch(`${API}/rolling-wave-plan?${qs.toString()}`)
+    const data = await res.json()
+    rollingPlanData.value = data
+    expandedRpDate.value = null
+  } catch (e) {
+    rollingPlanData.value = { error: e.message }
+  } finally {
+    rollingPlanLoading.value = false
+  }
+}
+
+function rpDetails() {
+  return (rollingPlanData.value.details || []).slice().reverse()
+}
+
+function toggleRpDetail(date) {
+  expandedRpDate.value = expandedRpDate.value === date ? null : date
+}
 
 // 下单方案：基于当前冷号的邻居+等差组冷热度，推荐「联动回补」下注号
 const recommendCold = computed(() => {
@@ -4293,9 +5288,10 @@ async function loadScheme() {
   schemePage.value = 1
   try {
     const type = schemeDialog.value.type
-    let url = type === 'cold1'
-      ? '/tracking-hold/rounds?theta=10&K=12&signal=gap&min_votes=4'
-      : '/multi-track-8/detail?N=8&K=6'
+    let url
+    if (type === 'cold1') url = '/tracking-hold/rounds?theta=10&K=12&signal=gap&min_votes=4'
+    else if (type === 'multi3') url = '/multi-track-8/detail?N=3&K=10'
+    else url = '/multi-track-8/detail?N=8&K=6'
     if (schemeStart.value) url += '&start_date=' + schemeStart.value
     if (schemeEnd.value) url += '&end_date=' + schemeEnd.value
     const res = await apiFetch(url)
@@ -6114,6 +7110,13 @@ body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #
   white-space: nowrap;
 }
 .rec-btn-analysis:active { transform: scale(.95); }
+/* 号码加减命中统计 */
+.offset-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 12px; }
+.offset-table th, .offset-table td { padding: 8px 10px; text-align: center; border-bottom: 1px solid #eef2f7; }
+.offset-table th { font-size: 11px; color: #8899b0; font-weight: 600; background: #f8fafc; }
+.offset-table td { color: #1a2a4a; }
+.offset-table tr.offset-hot td { background: #fff7ed; }
+.offset-table tr.offset-hot td:nth-child(2) b { color: #f59e0b; }
 .rec-empty { text-align: center; padding: 40px 0; color: #bbb; font-size: 14px; }
 .sync-warning-bar { display: flex; align-items: center; gap: 8px; padding: 8px 4px 12px; flex-wrap: wrap; }
 .sync-warning-label { font-size: 13px; font-weight: 600; color: #7c4dff; white-space: nowrap; }
@@ -6132,6 +7135,63 @@ body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #
 .rec-seq { font-size: 11px; color: #8899b0; background: #f0f4f8; padding: 2px 8px; border-radius: 6px; }
 .rec-draw { font-size: 13px; color: #4da6ff; }
 .rec-draw b { font-size: 16px; }
+.rec-wave { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
+.wave-red { color: #dc2626; background: #fef2f2; }
+.wave-blue { color: #2563eb; background: #eff6ff; }
+.wave-green { color: #16a34a; background: #f0fdf4; }
+/* 波色跟踪弹窗 */
+.wave-rule { font-size: 12px; color: #64748b; background: #f0f4f8; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; line-height: 1.7; }
+.wave-stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.wave-stat { flex: 1; min-width: 110px; background: #fff; border: 1px solid #e5e9f0; border-radius: 10px; padding: 10px; text-align: center; }
+.wave-stat-l { font-size: 11px; color: #64748b; }
+.wave-stat-v { font-size: 20px; font-weight: 700; color: #1a2a4a; margin-top: 2px; }
+.wave-freq { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.wave-chip { font-size: 12px; padding: 3px 12px; border-radius: 6px; font-weight: 600; }
+.wave-sec-tl { font-size: 13px; font-weight: 700; color: #1a2a4a; margin: 14px 0 8px; }
+.wave-combo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.wave-combo { background: #fff; border: 1px solid #e5e9f0; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.wave-combo-colors { font-size: 13px; font-weight: 700; color: #1a2a4a; display: flex; align-items: center; gap: 4px; }
+.wave-combo-meta { font-size: 11px; color: #8899b0; }
+.wave-combo-rate { font-size: 14px; font-weight: 700; }
+.wave-combo-rate.good { color: #16a34a; }
+.wave-combo-rate.bad { color: #dc2626; }
+.wave-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot-红 { background: #dc2626; }
+.dot-蓝 { background: #2563eb; }
+.dot-绿 { background: #16a34a; }
+.wave-buy { display: flex; gap: 10px; flex-wrap: wrap; }
+.wave-buy-card { flex: 1; min-width: 260px; background: #fff; border: 1px solid #e5e9f0; border-radius: 10px; padding: 12px; }
+.wave-buy-tl { font-size: 13px; font-weight: 700; color: #1a2a4a; margin-bottom: 6px; }
+.wave-buy-row { font-size: 12px; color: #475569; line-height: 1.8; }
+.wave-buy-row b { color: #1a2a4a; }
+.wave-buy-row.pos { color: #16a34a; font-weight: 600; }
+.wave-buy-row.neg { color: #dc2626; font-weight: 600; }
+.wave-honest { font-size: 12px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 12px; margin-top: 10px; line-height: 1.7; }
+.wave-stop { border-radius: 10px; padding: 12px; }
+.wave-stop-red { background: #fef2f2; border: 1px solid #fecaca; }
+.wave-stop-green { background: #f0fdf4; border: 1px solid #bbf7d0; }
+.wave-stop-status { font-size: 16px; font-weight: 700; }
+.wave-stop-red .wave-stop-status { color: #dc2626; }
+.wave-stop-green .wave-stop-status { color: #16a34a; }
+.wave-stop-row { font-size: 12px; color: #475569; margin-top: 4px; }
+.wave-stop-reasons { font-size: 12px; color: #dc2626; margin-top: 4px; }
+.wave-stop-ok { font-size: 12px; color: #16a34a; margin-top: 4px; }
+.wave-stop-last10 { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+.wave-stop-dot { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+.dot-hit { background: #bbf7d0; color: #16a34a; }
+.dot-miss { background: #fecaca; color: #dc2626; }
+.wave-rec-list { max-height: 400px; overflow-y: auto; border: 1px solid #e5e9f0; border-radius: 10px; }
+.wave-rec { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid #f0f4f8; font-size: 13px; }
+.wave-rec:last-child { border-bottom: none; }
+.wave-rec-hit { background: #f0fdf4; }
+.wave-rec-miss { background: #fef2f2; }
+.wave-rec-date { color: #64748b; min-width: 84px; }
+.wave-rec-prev { color: #1a2a4a; font-weight: 600; min-width: 40px; }
+.wave-rec-today { padding: 1px 8px; border-radius: 5px; font-weight: 700; }
+.wave-rec-mark { margin-left: auto; }
+.wave-红 { color: #dc2626; background: #fef2f2; }
+.wave-蓝 { color: #2563eb; background: #eff6ff; }
+.wave-绿 { color: #16a34a; background: #f0fdf4; }
 .rec-actions { display: flex; gap: 4px; }
 .rec-btn { width: 34px; height: 34px; border-radius: 8px; border: none; font-size: 15px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .rec-btn.edit { background: #eef3ff; }

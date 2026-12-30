@@ -1014,6 +1014,144 @@ def get_record_years():
     return [r["y"] for r in rows]
 
 
+# ==================== 波色跟踪（最近2波色） ====================
+
+WAVE_GROUPS = {
+    "红": [1, 2, 7, 8, 12, 13, 18, 19, 23, 24, 29, 30, 34, 35, 40, 45, 46],
+    "蓝": [3, 4, 9, 10, 14, 15, 20, 25, 26, 31, 36, 37, 41, 42, 47, 48],
+    "绿": [5, 6, 11, 16, 17, 21, 22, 27, 28, 32, 33, 38, 39, 43, 44, 49],
+}
+
+
+def _wave_of(n):
+    for w, nums in WAVE_GROUPS.items():
+        if n in nums:
+            return w
+    return None
+
+
+@app.get("/api/wave-track")
+def wave_track():
+    """波色跟踪（最近2个不同波色）：每天开奖前取最近颜色，往前找到第一个不同色组成2色组合跟踪，当天波色在组合内即命中。始终买2色。"""
+    db = get_db()
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number IS NOT NULL AND draw_number > 0 ORDER BY date"
+    ).fetchall()
+    db.close()
+
+    waves = [(r["date"], _wave_of(r["draw_number"])) for r in rows]
+
+    records = []
+    prev = []
+    for date, w in waves:
+        if prev:
+            c1 = prev[-1]
+            c2 = None
+            for x in reversed(prev[:-1]):
+                if x != c1:
+                    c2 = x
+                    break
+            if c2 is not None:
+                records.append({
+                    "date": date,
+                    "prev2": [c1, c2],
+                    "prev2_str": c1 + c2,
+                    "today": w,
+                    "hit": w in (c1, c2),
+                })
+        prev.append(w)
+
+    n = len(records)
+    hits = sum(1 for r in records if r["hit"])
+    max_win = max_loss = cur_w = cur_l = 0
+    for r in records:
+        if r["hit"]:
+            cur_w += 1
+            cur_l = 0
+            max_win = max(max_win, cur_w)
+        else:
+            cur_l += 1
+            cur_w = 0
+            max_loss = max(max_loss, cur_l)
+
+    combo_map = {}
+    for r in records:
+        key = r["prev2_str"]
+        c = combo_map.setdefault(key, {"prev": key, "colors": r["prev2"], "total": 0, "hits": 0})
+        c["total"] += 1
+        if r["hit"]:
+            c["hits"] += 1
+    combos = []
+    for c in combo_map.values():
+        c["hit_rate"] = round(c["hits"] / c["total"] * 100, 2) if c["total"] else 0
+        combos.append(c)
+    combos.sort(key=lambda x: -x["total"])
+
+    freq = {"红": 0, "蓝": 0, "绿": 0}
+    for _, w in waves:
+        if w:
+            freq[w] += 1
+
+    # 盈亏：始终买2色，付34中13
+    stake, win = 34, 13
+    p = hits / n if n else 0
+    breakeven = stake / (stake + win) * 100
+    ev = p * win - (1 - p) * stake
+
+    profit = {
+        "stake": stake, "win": win,
+        "hit_rate": round(p * 100, 2),
+        "breakeven": round(breakeven, 2),
+        "ev_per_period": round(ev, 3),
+        "total_pnl": round(ev * n, 0),
+        "max_win": max_win, "max_loss": max_loss,
+    }
+
+    # 停手线（复用 funds-v2 真实下单约束规则：近10期未命中≥7天 或 连续未命中>4天 → 停手）
+    constraint_window = 10
+    constraint_max_loss_days = 7
+    constraint_max_streak = 4
+    last10 = records[-constraint_window:]
+    last10_loss_days = sum(1 for r in last10 if not r["hit"])
+    consecutive_loss = 0
+    for r in reversed(records):
+        if not r["hit"]:
+            consecutive_loss += 1
+        else:
+            break
+    rule1 = last10_loss_days >= constraint_max_loss_days
+    rule2 = consecutive_loss > constraint_max_streak
+    stop_reasons = []
+    if rule1:
+        stop_reasons.append(f"近{constraint_window}期未命中 {last10_loss_days} 天（≥{constraint_max_loss_days}天）")
+    if rule2:
+        stop_reasons.append(f"连续未命中 {consecutive_loss} 天（>{constraint_max_streak}天）")
+    constraint = {
+        "window": constraint_window,
+        "last10_loss_days": last10_loss_days,
+        "rule1_triggered": rule1,
+        "rule2_triggered": rule2,
+        "consecutive_loss": consecutive_loss,
+        "stopped": rule1 or rule2,
+        "stop_reasons": stop_reasons,
+        "last10": [{"date": r["date"], "hit": r["hit"], "today": r["today"]} for r in last10],
+    }
+
+    return {
+        "ok": True,
+        "summary": {
+            "total": n, "hits": hits,
+            "hit_rate": round(hits / n * 100, 2) if n else 0,
+            "max_win": max_win, "max_loss": max_loss,
+        },
+        "combos": combos,
+        "freq": freq,
+        "profit": profit,
+        "constraint": constraint,
+        "records": records,
+    }
+
+
 # ==================== 项目与组别 CRUD ====================
 
 class ProjectIn(BaseModel):
@@ -6101,6 +6239,736 @@ def cold_pattern_history(limit: int = 0):
         "history": history,
         "total_changes": len(history),
         "latest_date": latest_date,
+    }
+
+
+@app.get("/api/offset-hit-stats")
+def offset_hit_stats(year: str = "", month: str = ""):
+    """号码加减命中统计（逐期滚动）：每一期用它的「上一期」开奖号做基准，
+    对 ±5/±4/±3/±2/±1 各偏移后的号码（1-49 循环），若等于本期开奖号则记一次命中。
+    year/month 可选：按「本期日期」筛选统计范围（默认全历史）。每次命中带详情。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if len(rows) < 2:
+        return {"error": "记录不足两期，无法计算上一期"}
+
+    # 年月筛选（按本期日期）
+    def in_range(date_str):
+        if not year or not year.isdigit():
+            return True
+        if not month or not month.isdigit():
+            return date_str.startswith(year + "-")
+        return date_str.startswith(f"{year}-{int(month):02d}-")
+
+    offsets = []
+    for off in (+5, +4, +3, +2, +1, -1, -2, -3, -4, -5):
+        hits = 0
+        valid_periods = 0
+        details = []
+        for i in range(1, len(rows)):
+            prev = rows[i - 1]
+            cur = rows[i]
+            if not in_range(cur["date"]):
+                continue
+            target = prev["draw_number"] + off
+            if target < 1 or target > 49:
+                continue  # 超界作废，不统计
+            valid_periods += 1
+            if cur["draw_number"] == target:
+                hits += 1
+                details.append({
+                    "prev_date": prev["date"],
+                    "prev_number": prev["draw_number"],
+                    "cur_date": cur["date"],
+                    "cur_number": cur["draw_number"],
+                })
+        offsets.append({
+            "offset": off,
+            "hits": hits,
+            "valid_periods": valid_periods,
+            "hit_rate": round(hits / valid_periods * 100, 2) if valid_periods else 0,
+            "details": details,
+        })
+
+    total_periods = sum(1 for i in range(1, len(rows)) if in_range(rows[i]["date"]))
+
+    return {
+        "total_periods": total_periods,
+        "year": year or "",
+        "month": month or "",
+        "offsets": offsets,
+    }
+
+
+@app.get("/api/date-hit-stats")
+def date_hit_stats(year: str = "", month: str = ""):
+    """日期号匹配：每期「日」（如 26 号）等于当天开奖号即匹配。year/month 可选筛选。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    def in_range(date_str):
+        if not year or not year.isdigit():
+            return True
+        if not month or not month.isdigit():
+            return date_str.startswith(year + "-")
+        return date_str.startswith(f"{year}-{int(month):02d}-")
+
+    hits = 0
+    total = 0
+    details = []
+    for r in rows:
+        if not in_range(r["date"]):
+            continue
+        total += 1
+        day = int(r["date"].split("-")[2])  # 日号 1-31
+        if day == r["draw_number"]:
+            hits += 1
+            details.append({
+                "date": r["date"],
+                "day": day,
+                "draw_number": r["draw_number"],
+            })
+
+    return {
+        "total_periods": total,
+        "hits": hits,
+        "hit_rate": round(hits / total * 100, 2) if total else 0,
+        "year": year or "",
+        "month": month or "",
+        "details": details,
+    }
+
+
+@app.get("/api/month-hit-stats")
+def month_hit_stats(year: str = "", month: str = ""):
+    """月号匹配：每期「月」（如 12 月）等于当天开奖号即匹配。year/month 可选筛选。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    def in_range(date_str):
+        if not year or not year.isdigit():
+            return True
+        if not month or not month.isdigit():
+            return date_str.startswith(year + "-")
+        return date_str.startswith(f"{year}-{int(month):02d}-")
+
+    hits = 0
+    total = 0
+    details = []
+    for r in rows:
+        if not in_range(r["date"]):
+            continue
+        total += 1
+        mon = int(r["date"].split("-")[1])  # 月号 1-12
+        if mon == r["draw_number"]:
+            hits += 1
+            details.append({
+                "date": r["date"],
+                "month": mon,
+                "draw_number": r["draw_number"],
+            })
+
+    return {
+        "total_periods": total,
+        "hits": hits,
+        "hit_rate": round(hits / total * 100, 2) if total else 0,
+        "year": year or "",
+        "month": month or "",
+        "details": details,
+    }
+
+
+@app.get("/api/month-num-freq")
+def month_num_freq(year: str = "", month: str = ""):
+    """当月号码频次：统计某月（默认最新月）内 1-49 各号码出现次数，按次数降序。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+    target_month = month if (month and month.isdigit()) else latest_date.split("-")[1]
+
+    prefix = f"{target_year}-{int(target_month):02d}-"
+
+    freq = {n: {"number": n, "count": 0, "dates": []} for n in range(1, 50)}
+    total = 0
+    for r in rows:
+        if not r["date"].startswith(prefix):
+            continue
+        total += 1
+        d = r["draw_number"]
+        if d and 1 <= d <= 49:
+            freq[d]["count"] += 1
+            freq[d]["dates"].append(r["date"])
+
+    items = sorted(freq.values(), key=lambda x: (-x["count"], x["number"]))
+    appeared = sum(1 for x in items if x["count"] > 0)
+
+    return {
+        "year": target_year,
+        "month": int(target_month),
+        "total_records": total,
+        "appeared": appeared,
+        "items": items,
+    }
+
+
+@app.get("/api/num-yearly-freq")
+def num_yearly_freq(num: int = 0, year: str = ""):
+    """单号全年逐月频次：给定号码，统计某年（默认最新年）1-12 月每月出现次数与日期。"""
+    if not (1 <= num <= 49):
+        return {"error": "号码需在 1-49 之间"}
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+
+    months = []
+    total_hits = 0
+    appeared_months = 0
+    for m in range(1, 13):
+        prefix = f"{target_year}-{m:02d}-"
+        dates = [
+            r["date"]
+            for r in rows
+            if r["date"].startswith(prefix) and r["draw_number"] == num
+        ]
+        count = len(dates)
+        months.append({"month": m, "count": count, "dates": dates})
+        if count > 0:
+            total_hits += count
+            appeared_months += 1
+
+    return {
+        "num": num,
+        "year": target_year,
+        "appeared_months": appeared_months,
+        "total_hits": total_hits,
+        "months": months,
+    }
+
+
+@app.get("/api/yearly-matrix")
+def yearly_matrix(year: str = ""):
+    """全年号码×月份矩阵：1-49 各号码在 1-12 月出现次数 + 每月前3热号。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+
+    # matrix[n-1][m-1] = 号码 n 在 m 月出现次数
+    matrix = [[0] * 12 for _ in range(49)]
+    month_records = [0] * 12
+    for r in rows:
+        if not r["date"].startswith(target_year + "-"):
+            continue
+        parts = r["date"].split("-")
+        try:
+            m = int(parts[1])
+        except Exception:
+            continue
+        if not (1 <= m <= 12):
+            continue
+        month_records[m - 1] += 1
+        d = r["draw_number"]
+        if d and 1 <= d <= 49:
+            matrix[d - 1][m - 1] += 1
+
+    # 每月前3热号（次数降序，并列按号码升序，严格取前3）
+    top3 = []
+    for m in range(12):
+        pairs = [(n + 1, matrix[n][m]) for n in range(49) if matrix[n][m] > 0]
+        pairs.sort(key=lambda x: (-x[1], x[0]))
+        top3.append([p[0] for p in pairs[:3]])
+
+    # 每号覆盖月份数（有开记1、没开不计，与次数无关）
+    month_count = [sum(1 for m in range(12) if matrix[n][m] > 0) for n in range(49)]
+
+    # 每号全年出现总次数（12月次数之和）
+    total_count = [sum(matrix[n]) for n in range(49)]
+
+    return {
+        "year": target_year,
+        "matrix": matrix,
+        "top3": top3,
+        "month_records": month_records,
+        "month_count": month_count,
+        "total_count": total_count,
+    }
+
+
+@app.get("/api/accumulate-backtest")
+def accumulate_backtest(year: str = ""):
+    """累积跟踪回测：每月从月初起，每天买「当月已开出的号」（去重累加），
+    单号金额从50每天减5（最低5），赔率47倍。返回按月统计 + 全年收益率 + 每日明细。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+
+    by_month = {}  # m -> [(date, draw_number)]
+    for r in rows:
+        if not r["date"].startswith(target_year + "-"):
+            continue
+        parts = r["date"].split("-")
+        if len(parts) < 2:
+            continue
+        try:
+            m = int(parts[1])
+        except Exception:
+            continue
+        d = r["draw_number"]
+        if d and 1 <= d <= 49:
+            by_month.setdefault(m, []).append((r["date"], d))
+
+    months = []
+    daily_details = []
+    total_invest = 0.0
+    total_pnl = 0.0
+
+    for m in range(1, 13):
+        draws = by_month.get(m, [])
+        if not draws:
+            continue
+        seen = set()
+        invest = 0.0
+        hits = 0
+        pnl = 0.0
+        for k, (date, d) in enumerate(draws, start=1):
+            if k == 1:
+                seen.add(d)
+                daily_details.append({
+                    "date": date, "month": m, "day": k,
+                    "bought": [], "amount": 0, "num_count": 0,
+                    "invest": 0, "draw": d, "hit": False, "pnl": 0,
+                })
+                continue
+            amount = max(5, 50 - (k - 2) * 5)  # 单号金额，最低5
+            bought = sorted(seen)
+            num_count = len(bought)
+            day_invest = num_count * amount
+            hit = d in seen
+            day_pnl = (47 * amount - day_invest) if hit else (-day_invest)
+            invest += day_invest
+            pnl += day_pnl
+            if hit:
+                hits += 1
+            daily_details.append({
+                "date": date, "month": m, "day": k,
+                "bought": bought, "amount": amount, "num_count": num_count,
+                "invest": day_invest, "draw": d, "hit": hit, "pnl": day_pnl,
+            })
+            seen.add(d)
+
+        months.append({
+            "month": m,
+            "days": len(draws),
+            "invest": round(invest, 2),
+            "hits": hits,
+            "hit_rate": round(hits / max(1, len(draws) - 1) * 100, 2),
+            "pnl": round(pnl, 2),
+            "rate": round(pnl / invest * 100, 2) if invest else 0,
+            "final_nums": len(seen),
+        })
+        total_invest += invest
+        total_pnl += pnl
+
+    return {
+        "year": target_year,
+        "total_invest": round(total_invest, 2),
+        "total_pnl": round(total_pnl, 2),
+        "total_rate": round(total_pnl / total_invest * 100, 2) if total_invest else 0,
+        "total_months": len(months),
+        "months": months,
+        "daily_details": daily_details,
+    }
+
+
+@app.get("/api/strategy-compare")
+def strategy_compare(year: str = ""):
+    """策略回测对比：8个选号策略统一口径回测（每号等额1元、47倍赔率），
+    返回全历史+指定年份的 ROI/命中率/z检验（vs 随机基线 N/49），按全历史 ROI 排序。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+
+    rows = [(r["date"], r["draw_number"]) for r in rows]
+
+    month_draws = {}
+    for date, d in rows:
+        key = tuple(date.split("-")[:2])
+        month_draws.setdefault(key, []).append(d)
+    month_freq = {}
+    for key, draws in month_draws.items():
+        f = {}
+        for d in draws:
+            f[d] = f.get(d, 0) + 1
+        month_freq[key] = f
+
+    def mk(date):
+        return tuple(date.split("-")[:2])
+
+    def pmk(y, m):
+        yi, mi = int(y), int(m)
+        return (str(yi - 1), "12") if mi == 1 else (str(yi), f"{mi - 1:02d}")
+
+    def accumulate_hot(i, rows):
+        key = mk(rows[i][0]); seen = set(); j = i - 1
+        while j >= 0 and mk(rows[j][0]) == key:
+            seen.add(rows[j][1]); j -= 1
+        return sorted(seen) if seen else []
+
+    def accumulate_cold(i, rows):
+        key = mk(rows[i][0]); seen = set(); j = i - 1
+        while j >= 0 and mk(rows[j][0]) == key:
+            seen.add(rows[j][1]); j -= 1
+        return [n for n in range(1, 50) if n not in seen] if seen else []
+
+    def prev_hot1(i, rows):
+        y, m = rows[i][0].split("-")[:2]; pk = pmk(y, m)
+        if pk not in month_freq: return []
+        return [sorted(month_freq[pk].items(), key=lambda x: (-x[1], x[0]))[0][0]]
+
+    def prev_hot3(i, rows):
+        y, m = rows[i][0].split("-")[:2]; pk = pmk(y, m)
+        if pk not in month_freq: return []
+        return [n for n, _ in sorted(month_freq[pk].items(), key=lambda x: (-x[1], x[0]))[:3]]
+
+    def prev_cold3(i, rows):
+        y, m = rows[i][0].split("-")[:2]; pk = pmk(y, m)
+        if pk not in month_freq: return []
+        freq = {n: month_freq[pk].get(n, 0) for n in range(1, 50)}
+        return [n for n, _ in sorted(freq.items(), key=lambda x: (x[1], x[0]))[:3]]
+
+    def fixed_1(i, rows):
+        return [1]
+
+    def neighbor(i, rows):
+        if i == 0: return []
+        p = rows[i - 1][1]
+        return [n for n in (p - 1, p + 1) if 1 <= n <= 49]
+
+    def same_tail(i, rows):
+        if i == 0: return []
+        t = rows[i - 1][1] % 10
+        return [n for n in range(1, 50) if n % 10 == t]
+
+    strategies = [
+        ("累积已出号", accumulate_hot),
+        ("累积未出号", accumulate_cold),
+        ("上月热号Top1", prev_hot1),
+        ("上月热号Top3", prev_hot3),
+        ("上月冷号Top3", prev_cold3),
+        ("固定1号", fixed_1),
+        ("邻居±1", neighbor),
+        ("同尾数", same_tail),
+    ]
+
+    def bt(strategy, seg):
+        hits = 0; days = 0; invest = 0; pnl = 0
+        E = 0.0; V = 0.0
+        for i, (date, d) in enumerate(seg):
+            nums = strategy(i, seg)
+            if not nums:
+                continue
+            N = len(nums); days += 1; invest += N
+            p = N / 49.0
+            E += p; V += p * (1 - 1 / 49.0)
+            if d in nums:
+                hits += 1; pnl += 47 - N
+            else:
+                pnl += -N
+        z = (hits - E) / (V ** 0.5) if V > 0 else 0
+        return {
+            "days": days, "hits": hits,
+            "hit_rate": round(hits / days * 100, 2) if days else 0,
+            "random_rate": round(E / days * 100, 2) if days else 0,
+            "invest": invest, "pnl": pnl,
+            "roi": round(pnl / invest * 100, 2) if invest else 0,
+            "z": round(z, 2),
+        }
+
+    seg2026 = [r for r in rows if r[0].startswith(target_year + "-")]
+
+    items = []
+    for name, fn in strategies:
+        full = bt(fn, rows)
+        y2026 = bt(fn, seg2026)
+        items.append({"name": name, "full": full, "y2026": y2026})
+
+    items.sort(key=lambda x: -x["full"]["roi"])
+
+    return {
+        "year": target_year,
+        "total_periods": len(rows),
+        "strategies": items,
+    }
+
+
+@app.get("/api/rolling-wave-strategy")
+def rolling_wave_strategy(year: str = ""):
+    """滚动窗口+未出现号+波色过滤：固定窗口买「窗口内未出现的号」，每 roll 天滚动窗口，
+    叠加波色过滤（两色=最近2个不同色 / 单色=最近1色 / 不过滤）。
+    测试多组配置（窗口天数/滚动周期/波色），返回全历史+指定年份 ROI，按全历史 ROI 排序。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    latest_date = rows[-1]["date"]
+    target_year = year if (year and year.isdigit()) else latest_date.split("-")[0]
+    rows = [(r["date"], r["draw_number"]) for r in rows]
+
+    def bt(seg_rows, window, roll, wave_mode):
+        total_invest = 0; total_pnl = 0; hits = 0; days = 0
+        E = 0.0; V = 0.0
+        prev_colors = []
+        for idx, (date, d) in enumerate(seg_rows):
+            if wave_mode == "two":
+                if not prev_colors:
+                    wave_set = set()
+                else:
+                    c1 = prev_colors[-1]; wave_set = {c1}
+                    for c in reversed(prev_colors[:-1]):
+                        if c != c1:
+                            wave_set.add(c); break
+            elif wave_mode == "one":
+                wave_set = {prev_colors[-1]} if prev_colors else set()
+            else:
+                wave_set = None
+            seg = idx // roll
+            win_start = seg * roll - window
+            win_end = seg * roll
+            if win_start >= 0:
+                appeared = {seg_rows[j][1] for j in range(win_start, win_end)}
+                missing = [n for n in range(1, 50) if n not in appeared]
+                if wave_mode == "none":
+                    buy = missing
+                else:
+                    buy = [n for n in missing if _wave_of(n) in wave_set]
+                if buy:
+                    N = len(buy); total_invest += N; days += 1
+                    p = N / 49.0; E += p; V += p * (1 - 1 / 49.0)
+                    if d in buy:
+                        total_pnl += 47 - N; hits += 1
+                    else:
+                        total_pnl += -N
+            prev_colors.append(_wave_of(d))
+        z = (hits - E) / (V ** 0.5) if V > 0 else 0
+        return {
+            "days": days, "hits": hits,
+            "hit_rate": round(hits / days * 100, 2) if days else 0,
+            "random_rate": round(E / days * 100, 2) if days else 0,
+            "invest": total_invest, "pnl": total_pnl,
+            "roi": round(total_pnl / total_invest * 100, 2) if total_invest else 0,
+            "z": round(z, 2),
+            "avg_buy": round(total_invest / days, 1) if days else 0,
+        }
+
+    configs = [
+        ("20天+两色波(核心)", 20, 10, "two"),
+        ("20天+单色波", 20, 10, "one"),
+        ("20天+不过滤", 20, 10, "none"),
+        ("10天+两色波", 10, 10, "two"),
+        ("30天+两色波", 30, 10, "two"),
+        ("40天+两色波", 40, 10, "two"),
+        ("20天+滚动20天", 20, 20, "two"),
+        ("20天+滚动5天", 20, 5, "two"),
+    ]
+
+    seg2026 = [r for r in rows if r[0].startswith(target_year + "-")]
+    items = []
+    for name, w, rl, wm in configs:
+        full = bt(rows, w, rl, wm)
+        y = bt(seg2026, w, rl, wm)
+        items.append({"name": name, "window": w, "roll": rl, "wave": wm, "full": full, "y2026": y})
+
+    items.sort(key=lambda x: -x["full"]["roi"])
+
+    return {
+        "year": target_year,
+        "total_periods": len(rows),
+        "strategies": items,
+    }
+
+
+@app.get("/api/rolling-wave-plan")
+def rolling_wave_plan(year_month: str = "", bet_per_num: int = 1):
+    """「20天+单色波」每日下单方案：固定20天窗口、每10天滚动一次，买「窗口内未出现号」∩「单色波(最近1期波色)」。
+    等额每号 bet_per_num 元、47倍赔率。返回逐日下单明细(含累计) + 汇总 + 下一期下单方案，支持按年月过滤。"""
+    db = get_db()
+    db.row_factory = sqlite3.Row
+    rows = db.execute(
+        "SELECT date, draw_number FROM records WHERE draw_number > 0 ORDER BY date ASC"
+    ).fetchall()
+    db.close()
+    if not rows:
+        return {"error": "无记录"}
+
+    WINDOW = 20
+    ROLL = 10
+    if not bet_per_num or bet_per_num < 1:
+        bet_per_num = 1
+
+    details = []
+    prev_colors = []
+    for idx, r in enumerate(rows):
+        date = r["date"]
+        d = r["draw_number"]
+        wave = prev_colors[-1] if prev_colors else None
+        seg = idx // ROLL
+        win_start = seg * ROLL - WINDOW
+        win_end = seg * ROLL
+        if win_start >= 0 and wave:
+            appeared = {rows[j]["draw_number"] for j in range(win_start, win_end)}
+            missing = [n for n in range(1, 50) if n not in appeared]
+            buy = [n for n in missing if _wave_of(n) == wave]
+            if buy:
+                N = len(buy)
+                invest = N * bet_per_num
+                hit = d in buy
+                pnl = (47 * bet_per_num - invest) if hit else -invest
+                details.append({
+                    "date": date,
+                    "year": date[:4],
+                    "month": int(date[5:7]),
+                    "day": int(date[8:10]),
+                    "wave": wave,
+                    "bought": sorted(buy),
+                    "num_count": N,
+                    "bet_per_num": bet_per_num,
+                    "invest": invest,
+                    "draw": d,
+                    "hit": hit,
+                    "pnl": pnl,
+                    "win_start": rows[win_start]["date"],
+                    "win_end": rows[win_end - 1]["date"],
+                })
+        prev_colors.append(_wave_of(d))
+
+    # 全量累计（供展示）
+    cum = 0
+    for it in details:
+        cum += it["pnl"]
+        it["cum_pnl"] = cum
+
+    # 下一期下单方案（前瞻：第 len 期，单色波=最新一期波色，窗口滚动到最新 seg）
+    next_plan = None
+    idx = len(rows)
+    seg = idx // ROLL
+    win_start = seg * ROLL - WINDOW
+    win_end = seg * ROLL
+    wave = prev_colors[-1] if prev_colors else None
+    if win_start >= 0 and wave:
+        appeared = {rows[j]["draw_number"] for j in range(win_start, win_end)}
+        missing = [n for n in range(1, 50) if n not in appeared]
+        buy = [n for n in missing if _wave_of(n) == wave]
+        next_plan = {
+            "wave": wave,
+            "bought": sorted(buy),
+            "num_count": len(buy),
+            "bet_per_num": bet_per_num,
+            "invest": len(buy) * bet_per_num,
+            "win_start": rows[win_start]["date"],
+            "win_end": rows[win_end - 1]["date"],
+        }
+
+    # 按年月过滤
+    filtered = details
+    ym = None
+    if year_month and len(year_month) >= 7:
+        ym = year_month[:7]
+        filtered = [it for it in details if it["date"].startswith(ym)]
+
+    # 过滤后重算累计
+    cum = 0
+    for it in filtered:
+        cum += it["pnl"]
+        it["cum_pnl"] = cum
+
+    total_invest = sum(it["invest"] for it in filtered)
+    total_pnl = sum(it["pnl"] for it in filtered)
+    hits = sum(1 for it in filtered if it["hit"])
+    days = len(filtered)
+
+    summary = {
+        "days": days,
+        "hits": hits,
+        "hit_rate": round(hits / days * 100, 2) if days else 0,
+        "total_invest": total_invest,
+        "total_pnl": total_pnl,
+        "roi": round(total_pnl / total_invest * 100, 2) if total_invest else 0,
+        "avg_buy": round(total_invest / days / bet_per_num, 1) if days and bet_per_num else 0,
+        "max_buy": max((it["num_count"] for it in filtered), default=0),
+        "min_buy": min((it["num_count"] for it in filtered), default=0),
+    }
+
+    return {
+        "window": WINDOW,
+        "roll": ROLL,
+        "wave_mode": "单色波(最近1期波色)",
+        "bet_per_num": bet_per_num,
+        "year_month": ym,
+        "total_days_all": len(details),
+        "latest_date": rows[-1]["date"],
+        "summary": summary,
+        "next_plan": next_plan,
+        "details": filtered,
     }
 
 
